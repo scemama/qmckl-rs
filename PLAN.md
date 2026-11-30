@@ -30,6 +30,7 @@ changing the v0.1 surface.
 | R-10 | MSRV 1.85, edition 2021. | Wide enough for HPC distros; no need for 2024. |
 | R-11 | Test asset: the 58 KB `h2o.h5` from `~/qmcchem2/test/h2o/work/h2o.h5` (ECP water, 1 determinant, 23 MOs, 8 electrons), committed with provenance. | Small, real, exercises AO/MO/TREXIO. |
 | R-12 | GitHub repository `scemama/qmckl-rs` initially (transfer to `trex-coe` is the user's call). Local path `~/qmckl-rs`. | Separate repo, as chosen. |
+| R-13 | The v0.1 safe API, the array layouts and the error semantics are the **reference contract** for a pure-Rust `rustqmckl`. The layout tests in §3 are written to be reusable as a conformance suite. `qmckl-rs` does not depend on `rustqmckl`, and `rustqmckl` does not depend on `qmckl-rs`. | The user is prototyping a Rust QMCkl; QMC=Chem 3 will swap backends behind its own `Kernels` trait. A shared contract makes that adapter thin, without coupling the two projects. |
 
 ## 1. Public API of v0.1
 
@@ -96,21 +97,24 @@ impl Context {
 
     pub fn nucleus_num(&self) -> Result<usize, Error>;
     pub fn nucleus_charge(&self, out: &mut [f64]) -> Result<(), Error>;
-    pub fn nucleus_coord(&self, out: &mut [f64]) -> Result<(), Error>; // [N][3]
+    pub fn nucleus_coord(&self, layout: Layout, out: &mut [f64]) -> Result<(), Error>;
     pub fn nucleus_repulsion(&mut self) -> Result<f64, Error>;
     pub fn nucleus_nn_distance(&mut self, out: &mut [f64]) -> Result<(), Error>; // [N][N]
 }
 ```
 
-`nucleus_coord` uses `transp='N'`: one `(x,y,z)` triplet per nucleus,
-`[N][3]`, matching the walkers layout. A unit test pins this against the
-TREXIO `nucleus_coord` of the fixture.
+`nucleus_coord(Layout::Aos, out)` uses `transp='N'`: one `(x,y,z)` triplet
+per nucleus, `[N][3]`, matching the walkers layout; `Layout::Soa` gives
+`[3][N]` (`transp='T'`). A unit test pins the Aos order against the TREXIO
+`nucleus_coord` of the fixture and the Soa order as its transpose.
 
 ### 1.4 Electrons and MOs
 
 ```rust
 impl Context {
-    pub fn set_electron_coord(&mut self, walk_num: usize, coords: &[f64]) -> Result<(), Error>;
+    pub fn set_electron_coord(
+        &mut self, layout: Layout, walk_num: usize, coords: &[f64],
+    ) -> Result<(), Error>;
     pub fn mo_num(&self) -> Result<usize, Error>;
     pub fn mo_vgl(&mut self, out: &mut [f64]) -> Result<(), Error>;   // [point][5][mo]
     pub fn ee_distance(&mut self, out: &mut [f64]) -> Result<(), Error>; // [walk][e][e]
@@ -118,9 +122,10 @@ impl Context {
 }
 ```
 
-- `set_electron_coord` takes `[walk][electron][3]` (`'N'`), the same layout
-  as the walkers HDF5. It checks `coords.len() == 3*walk_num*electron_num`.
-  The first call also fixes `walk_num`; later calls may change it.
+- `set_electron_coord` takes `[walk][electron][3]` with `Layout::Aos`
+  (`'N'`, the walkers HDF5) or `[walk][3][electron]` with `Layout::Soa`
+  (`'T'`). It checks `coords.len() == 3*walk_num*electron_num`. The first
+  call also fixes `walk_num`; later calls may change it.
 - `mo_vgl` returns `point_num * 5 * mo_num` doubles, with
   `point = walker*electron_num + electron`, components `(value, dx, dy, dz, lapl)`.
 - `ee_distance` is `walk_num*electron_num^2`; `en_distance` is
@@ -159,6 +164,38 @@ matrix is singular; the adjugate is then unusable and the caller must
 rebuild or reject the move. The engine stores the Slater matrix
 column-major, so no transpose is needed at the call site.
 
+### 1.6 Layout, exit codes, and interchange with rustqmckl
+
+```rust
+pub enum Layout { Aos, Soa }   // 'N' = [point][3], 'T' = [3][point]
+pub use {QMCKL_SUCCESS, QMCKL_FAILURE, QMCKL_INVALID_CONTEXT,
+         QMCKL_INVALID_ARG_3, QMCKL_NOT_PROVIDED};           // for Error::code
+
+impl Error {
+    pub fn code(&self) -> i32;          // the QMCkl exit code, the discriminator
+    pub fn op(&self) -> &str;           // the C function, or "qmckl-rs"
+    pub fn detail(&self) -> Cow<'_, str>;
+}
+```
+
+`Layout` and the three error accessors carry the names, variants and roles
+of the `rustqmckl` facade (`Layout::{Aos, Soa}`, `Error::code/op/detail`),
+so the engine spells the layout and branches on the exit code once for
+either crate; the two `Layout` enums are distinct types on purpose, since
+neither crate depends on the other. The binding's own pre-FFI failures
+report the code a C caller would have seen (`Size` →
+`QMCKL_INVALID_ARG_3`, `NullContext` → `QMCKL_INVALID_CONTEXT`,
+`NoTrexio`/`Io` → `QMCKL_FAILURE`).
+
+The data contract is the same in both crates, which is what makes the swap
+a coverage question rather than a conversion one: walker coordinates are
+`[walk][e][3]` with `Layout::Aos`, and every output buffer is the buffer
+of the matching C getter (`[point][5][mo]`, `[walk][e][e]`,
+`[walk][e][n]`, `[n][3]`, `[n][n]`). A `rustqmckl` slab is therefore
+wrapped by these views without a conversion:
+`MoVgl::new(outputs.get(Qty::MoVgl)?, walkers * electron_num, mo_num)`.
+See the parity gap in `scemama/rustqmckl#1`.
+
 ## 2. What is deliberately not in v0.1
 
 - Jastrow setter/getters (`qmckl_set_jastrow_champ_*`,
@@ -179,13 +216,15 @@ Every trap the C API leaves to the caller gets a unit test:
 | Invariant | Test |
 |---|---|
 | `set_electron_coord` is `[walk][e][3]`, `'N'` | set 2 walkers, `get_electron_coord` (internal test only) round-trips |
+| `Layout::Soa` is `[walk][3][e]` | the same two walkers in AoS and in SoA give bit-identical `mo_vgl` |
 | `mo_vgl` is `[point][5][mo]`, `(v,dx,dy,dz,lapl)` | finite differences of `mo_value` (call `qmckl_get_mo_basis_mo_value` in the test) |
 | `point = walker*e + electron` | two walkers, same electron, compare with two single-walker calls |
 | `ee_distance` is `[walk][e][e]` | hand distances on the fixture geometry |
 | `en_distance` is `[walk][e][n]` | hand distances |
-| `nucleus_coord('N')` is `[n][3]` | compare with the TREXIO `nucleus_coord` |
+| `nucleus_coord('N')` is `[n][3]`, `'T'` is `[3][n]` | compare with the TREXIO `nucleus_coord`, and SoA against the AoS transpose |
 | `adjugate` is column-major and `B=det*A^{-1}` | 3×3 hand matrix, compare `B` and `det` |
 | `qmckl_get_error` buffers are 256/1024 | force an error, check `function`/`message` are non-empty |
+| `Error::code/op/detail` | a `NOT_PROVIDED` failure and a `Size` failure report the C code, the entry point, the text |
 | `Context` is `!Send + !Sync` | `static_assertions::assert_not_impl_any!(Context: Send, Sync)` |
 
 The finite-difference test is the important one: it pins the MO VGL layout
@@ -216,7 +255,7 @@ path; B6/B7 can be done in parallel with QMC=Chem 3 Phases 2–4.
 ## 5. CI
 
 - Ubuntu latest, `gcc`, `gfortran`, `autotools`, `libhdf5-dev`, `libopenblas-dev`.
-- Build TREXIO 2.6 and QMCkl 1.1.0 from pinned tarballs/tags; cache
+- Build TREXIO 2.6 and QMCkl 1.2.0 from pinned tarballs/tags; cache
   `$HOME/.local/qmckl` by `(qmckl version, trexio version, compiler)`.
   QMCkl is configured `--with-trexio` so the `trexio` feature is tested.
 - Jobs: `fmt`, `clippy -D warnings`, `test` (default features), `test
@@ -239,9 +278,33 @@ only links TREXIO (through the `trexio` crate) and HDF5. The `QMCKL_DIR`
 environment variable is read by `qmckl-rs`'s build script, not by QMC=Chem 3.
 
 The `qmckl` crate does not know about walkers, determinants, ECP, blocks or
-QMC=Chem. It exposes QMCkl, nothing else.
+QMC=Chem. It exposes QMCkl, nothing else. QMC=Chem 3 wraps it in its
+`Kernels` trait (`src/kernels/c.rs`), so no `qmckl::` type reaches the
+physics modules.
 
-## 7. Open questions
+## 7. Relationship to rustqmckl (separate project)
+
+`scemama/rustqmckl` is a pure-Rust re-implementation of QMCkl, evaluated in
+parallel. If it is faster, QMC=Chem 3 will switch to it behind its own
+`Kernels` trait (QMC=Chem 3 D-16); `qmckl-rs` remains the C binding for
+other consumers.
+
+To keep that swap cheap:
+
+- `rustqmckl` should mirror the v0.1 API in §1: same method names, same
+  array layouts, same `Result<_, Error>` semantics, same `[walk][e][3]`,
+  `[point][5][mo]`, `[walk][e][e]`, `[walk][e][n]` and column-major
+  adjugate conventions.
+- The §3 layout tests are the conformance suite. Run them against
+  `rustqmckl` unchanged (or with a thin test adapter) before claiming a
+  drop-in replacement.
+- The two projects do not depend on each other. If a shared conformance
+  crate ever earns its keep, extract it then; do not create it now.
+- A backend swap is accepted only if the QMC=Chem 3 oracle gates pass and
+  a cross-backend equivalence test agrees (QMC=Chem 3 P13.2/P13.3). Speed
+  alone is not enough.
+
+## 8. Open questions
 
 | Id | Question | Default |
 |---|---|---|

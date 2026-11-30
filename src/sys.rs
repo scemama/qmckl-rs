@@ -37,8 +37,17 @@ pub const QMCKL_NULL_CONTEXT: qmckl_context = 0;
 pub const QMCKL_SUCCESS: qmckl_exit_code = 0;
 
 /// `QMCKL_NOT_PROVIDED`: the input has not been set in the context.
-#[allow(dead_code)] // C-header mirror constant; the facade and unit tests use the literal 106.
 pub const QMCKL_NOT_PROVIDED: qmckl_exit_code = 106;
+
+/// `QMCKL_FAILURE`: a failure that no more specific code covers.
+pub const QMCKL_FAILURE: qmckl_exit_code = 101;
+
+/// `QMCKL_INVALID_CONTEXT`: the context argument is not a live context.
+pub const QMCKL_INVALID_CONTEXT: qmckl_exit_code = 103;
+
+/// `QMCKL_INVALID_ARG_3`: the third argument (1-based, context first) is
+/// invalid; for the getters that is the output buffer, its `size_max`.
+pub const QMCKL_INVALID_ARG_3: qmckl_exit_code = 3;
 
 /// `QMCKL_MAX_FUN_LEN`, from QMCkl's private `qmckl_error_private_type.h`.
 pub const QMCKL_MAX_FUN_LEN: usize = 256;
@@ -274,21 +283,13 @@ pub(crate) fn get_electron_walk_num(ctx: qmckl_context, n: &mut i64) -> qmckl_ex
 /// coordinates; `transp` is `b'N'` (`[walk][electron][3]`) or `b'T'`.
 pub(crate) fn set_electron_coord(
     ctx: qmckl_context,
-    transp: u8,
+    transp: c_char,
     walk_num: i64,
     coord: &[f64],
 ) -> qmckl_exit_code {
     // SAFETY: coord is a valid slice; QMCkl reads at most
     // walk_num * electron_num * 3 doubles, bounded by size_max.
-    unsafe {
-        qmckl_set_electron_coord(
-            ctx,
-            transp as c_char,
-            walk_num,
-            coord.as_ptr(),
-            coord.len() as i64,
-        )
-    }
+    unsafe { qmckl_set_electron_coord(ctx, transp, walk_num, coord.as_ptr(), coord.len() as i64) }
 }
 
 /// `qmckl_get_electron_coord`: read back the walker coordinates.
@@ -296,19 +297,12 @@ pub(crate) fn set_electron_coord(
 #[cfg(all(test, feature = "trexio"))]
 pub(crate) fn get_electron_coord(
     ctx: qmckl_context,
-    transp: u8,
+    transp: c_char,
     coord: &mut [f64],
 ) -> qmckl_exit_code {
     // SAFETY: unique mutable slice; QMCkl writes at most
     // size_max = coord.len() doubles.
-    unsafe {
-        qmckl_get_electron_coord(
-            ctx,
-            transp as c_char,
-            coord.as_mut_ptr(),
-            coord.len() as i64,
-        )
-    }
+    unsafe { qmckl_get_electron_coord(ctx, transp, coord.as_mut_ptr(), coord.len() as i64) }
 }
 
 /// `qmckl_get_electron_ee_distance`: electron–electron distances.
@@ -337,9 +331,13 @@ pub(crate) fn get_nucleus_charge(ctx: qmckl_context, q: &mut [f64]) -> qmckl_exi
 
 /// `qmckl_get_nucleus_coord`: nuclear coordinates; `transp` is `b'N'`
 /// (`[n][3]`) or `b'T'`.
-pub(crate) fn get_nucleus_coord(ctx: qmckl_context, transp: u8, c: &mut [f64]) -> qmckl_exit_code {
+pub(crate) fn get_nucleus_coord(
+    ctx: qmckl_context,
+    transp: c_char,
+    c: &mut [f64],
+) -> qmckl_exit_code {
     // SAFETY: unique mutable slice; at most size_max = c.len() writes.
-    unsafe { qmckl_get_nucleus_coord(ctx, transp as c_char, c.as_mut_ptr(), c.len() as i64) }
+    unsafe { qmckl_get_nucleus_coord(ctx, transp, c.as_mut_ptr(), c.len() as i64) }
 }
 
 /// `qmckl_get_nucleus_repulsion`: nucleus–nucleus repulsion energy.

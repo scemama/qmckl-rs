@@ -3,6 +3,7 @@
 
 use crate::context::Context;
 use crate::error::{count, Error, Result};
+use crate::layout::Layout;
 use crate::sys;
 
 impl Context {
@@ -63,13 +64,15 @@ impl Context {
         self.check(sys::get_nucleus_charge(self.handle(), out))
     }
 
-    /// Nuclear coordinates as `[n][3]`: one `(x, y, z)` triplet per
-    /// nucleus, QMCkl `transp='N'`, the same layout as the walkers
-    /// (PLAN §1.3).
+    /// Nuclear coordinates as `[n][3]`, one `(x, y, z)` triplet per
+    /// nucleus with [`Layout::Aos`] (QMCkl `transp = 'N'`), the same
+    /// layout as the walkers; [`Layout::Soa`] gives `[3][n]` (`transp =
+    /// 'T'`).
     ///
-    /// `out.len()` must be `3 * nucleus_num()`; checked **before** the
-    /// FFI call, [`Error::Size`] otherwise.
-    pub fn nucleus_coord(&self, out: &mut [f64]) -> Result<()> {
+    /// `rustqmckl` owns the same two through its own `Layout`. `out.len()`
+    /// must be `3 * nucleus_num()`; checked **before** the FFI call,
+    /// [`Error::Size`] otherwise.
+    pub fn nucleus_coord(&self, layout: Layout, out: &mut [f64]) -> Result<()> {
         let n = self.nucleus_num()?;
         let expected = n.checked_mul(3).ok_or(Error::Size {
             what: "nucleus_coord",
@@ -77,7 +80,11 @@ impl Context {
             actual: out.len(),
         })?;
         self.check_size("nucleus_coord", expected, out.len())?;
-        self.check(sys::get_nucleus_coord(self.handle(), b'N', out))
+        self.check(sys::get_nucleus_coord(
+            self.handle(),
+            layout.as_c_char(),
+            out,
+        ))
     }
 
     /// Nucleus–nucleus Coulomb repulsion energy, in Hartree; recomputed

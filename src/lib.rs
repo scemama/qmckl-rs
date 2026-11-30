@@ -38,6 +38,7 @@ mod adjugate;
 mod context;
 mod distance;
 mod error;
+mod layout;
 mod mo;
 mod sys;
 mod system;
@@ -45,8 +46,16 @@ mod system;
 pub use context::Context;
 pub use distance::{EeDistance, EnDistance};
 pub use error::{Error, Result};
+pub use layout::Layout;
 pub use mo::MoVgl;
 pub use system::NucleusCoord;
+
+// The QMCkl exit codes an engine branches on, for use with
+// [`Error::code`]. The full set is in `qmckl.h`; these are the ones this
+// crate can return.
+pub use sys::{
+    QMCKL_FAILURE, QMCKL_INVALID_ARG_3, QMCKL_INVALID_CONTEXT, QMCKL_NOT_PROVIDED, QMCKL_SUCCESS,
+};
 
 #[cfg(test)]
 mod tests;

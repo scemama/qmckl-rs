@@ -47,12 +47,12 @@ must cover the QMCkl and TREXIO library directories at run time.
 ## Usage
 
 ```rust
-use qmckl::{Context, MoVgl};
+use qmckl::{Context, Layout, MoVgl};
 
 let mut ctx = Context::from_trexio("h2o.h5")?;
 let (e, m) = (ctx.electron_num()?, ctx.mo_num()?);
 let coords = /* [walk][electron][3], 3 * walk_num * e doubles */;
-ctx.set_electron_coord(walk_num, &coords)?;
+ctx.set_electron_coord(Layout::Aos, walk_num, &coords)?;
 let mut vgl = vec![0.0; walk_num * e * 5 * m]; // [point][5][mo]
 ctx.mo_vgl(&mut vgl)?;
 let vgl = MoVgl::new(&vgl, walk_num * e, m)?;
@@ -64,6 +64,28 @@ All buffers are caller-supplied and length-checked **before** the FFI
 call (`Error::Size` otherwise); the typed views (`MoVgl`,
 `EeDistance`, `EnDistance`, `NucleusCoord`) are zero-cost and
 length-checked at construction.
+
+## Swapping with rustqmckl
+
+`rustqmckl` reimplements the same library in Rust. The two crates share
+their data contract on purpose, so an engine can move from one to the
+other without reshaping its buffers:
+
+- walker coordinates are `[walk][electron][3]` with `Layout::Aos`
+  (`Layout::Soa` is `[walk][3][electron]` in both crates; the variants
+  carry the same names);
+- every output buffer is the buffer of the matching C getter —
+  `[point][5][mo]` for MO VGL, `[walk][e][e]`, `[walk][e][n]`, `[n][3]`,
+  `[n][n]` — so a `rustqmckl` slab wraps directly:
+  `MoVgl::new(outputs.get(Qty::MoVgl)?, walkers * e, m)`;
+- `Error::code()`, `Error::op()` and `Error::detail()` carry the same
+  names and roles as `rustqmckl::Error`, with the QMCkl exit code as the
+  discriminator (the constants `QMCKL_NOT_PROVIDED` and friends are
+  re-exported for the comparison).
+
+The call shapes differ (one getter per call here, one pooled `submit`
+there), and that adapter belongs to the consumer. Coverage gaps on the
+`rustqmckl` side are tracked in `scemama/rustqmckl#1`.
 
 ## MSRV and licence
 

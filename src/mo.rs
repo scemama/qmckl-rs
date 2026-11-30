@@ -3,18 +3,28 @@
 
 use crate::context::Context;
 use crate::error::{count, Error, Result};
+use crate::layout::Layout;
 use crate::sys;
 
 impl Context {
     /// Set the coordinates of `walk_num` walkers: `3 * electron_num()`
-    /// doubles per walker, layout `[walk][electron][3]` (QMCkl
-    /// `transp = 'N'`), the same layout as the walkers HDF5.
+    /// doubles per walker, in the given [`Layout`].
+    ///
+    /// [`Layout::Aos`] is `[walk][electron][3]` (QMCkl `transp = 'N'`),
+    /// the layout of the walkers HDF5; [`Layout::Soa`] is
+    /// `[walk][3][electron]` (`transp = 'T'`). `rustqmckl` takes the same
+    /// choice through its own `Layout`.
     ///
     /// `coords.len()` must be `3 * walk_num * electron_num()`; checked
     /// **before** the FFI call, [`Error::Size`] otherwise. The first
     /// call fixes the walker count the distance and MO facades size
     /// their buffers from; later calls may change it (PLAN §1.4).
-    pub fn set_electron_coord(&mut self, walk_num: usize, coords: &[f64]) -> Result<()> {
+    pub fn set_electron_coord(
+        &mut self,
+        layout: Layout,
+        walk_num: usize,
+        coords: &[f64],
+    ) -> Result<()> {
         let e = self.electron_num()?;
         let expected = walk_num
             .checked_mul(e)
@@ -28,7 +38,7 @@ impl Context {
         })?;
         self.check(sys::set_electron_coord(
             self.handle(),
-            b'N',
+            layout.as_c_char(),
             walk_num,
             coords,
         ))

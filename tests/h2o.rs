@@ -12,7 +12,7 @@
 // clippy's value-identical truncation is declined file-wide.
 #![allow(clippy::excessive_precision)]
 
-use qmckl::{Context, EeDistance, EnDistance, Error, MoVgl, NucleusCoord};
+use qmckl::{Context, EeDistance, EnDistance, Error, Layout, MoVgl, NucleusCoord};
 
 const ELECTRON_NUM: usize = 8; // up 4, down 4
 const NUCLEUS_NUM: usize = 3;
@@ -58,11 +58,69 @@ fn nucleus_charge() {
     assert_eq!(out, CHARGE);
 }
 
+/// The same walkers, given as AoS (`[walk][e][3]`) and as SoA
+/// (`[walk][3][e]`, the `Layout::Soa` the `qmckl` crate now shares with
+/// `rustqmckl`), must evaluate to the same MO VGL buffer.
+#[test]
+fn layout_soa_matches_aos() {
+    let mut ctx = h2o();
+    let m = MO_NUM;
+    // Two walkers: the second is COORDS_A shifted by +0.3 in x, so a
+    // walker-order mistake in the SoA flattening cannot hide.
+    let walker_b: Vec<f64> = COORDS_A
+        .iter()
+        .enumerate()
+        .map(|(i, x)| if i % 3 == 0 { x + 0.3 } else { *x })
+        .collect();
+    let aos: Vec<f64> = COORDS_A.iter().chain(walker_b.iter()).copied().collect();
+    let points = aos.len() / 3;
+    let aos_s: &[f64] = &aos;
+    let soa: Vec<f64> = (0..3)
+        .flat_map(|c| (0..points).map(move |p| aos_s[p * 3 + c]))
+        .collect();
+
+    ctx.set_electron_coord(Layout::Aos, 2, &aos)
+        .expect("set_electron_coord Aos");
+    let mut v_aos = vec![0.0f64; points * 5 * m];
+    ctx.mo_vgl(&mut v_aos).expect("mo_vgl Aos");
+
+    ctx.set_electron_coord(Layout::Soa, 2, &soa)
+        .expect("set_electron_coord Soa");
+    let mut v_soa = vec![0.0f64; points * 5 * m];
+    ctx.mo_vgl(&mut v_soa).expect("mo_vgl Soa");
+
+    assert_eq!(v_aos, v_soa, "AoS and SoA walkers must agree bit for bit");
+}
+
+/// `Layout::Soa` on the nuclei is the transpose of `Layout::Aos`:
+/// component `c` of nucleus `i` at `c * n + i`.
+#[test]
+fn nucleus_coord_soa() {
+    let ctx = h2o();
+    let n = NUCLEUS_NUM;
+    let mut aos = [0.0f64; NUCLEUS_NUM * 3];
+    ctx.nucleus_coord(Layout::Aos, &mut aos)
+        .expect("nucleus_coord Aos");
+    let mut soa = [0.0f64; NUCLEUS_NUM * 3];
+    ctx.nucleus_coord(Layout::Soa, &mut soa)
+        .expect("nucleus_coord Soa");
+    for i in 0..n {
+        for c in 0..3 {
+            assert_eq!(
+                soa[c * n + i],
+                aos[3 * i + c],
+                "soa component {c} of nucleus {i} is not the transpose of aos"
+            );
+        }
+    }
+}
+
 #[test]
 fn nucleus_coord_is_n_triplets() {
     let ctx = h2o();
     let mut out = [0.0f64; NUCLEUS_NUM * 3];
-    ctx.nucleus_coord(&mut out).expect("nucleus_coord");
+    ctx.nucleus_coord(Layout::Aos, &mut out)
+        .expect("nucleus_coord");
     for i in 0..NUCLEUS_NUM {
         for a in 0..3 {
             let (got, want) = (out[i * 3 + a], COORD[i][a]);
@@ -138,7 +196,7 @@ fn nn_distance() {
 #[test]
 fn ee_distance_layout() {
     let mut ctx = h2o();
-    ctx.set_electron_coord(1, &COORDS_A)
+    ctx.set_electron_coord(Layout::Aos, 1, &COORDS_A)
         .expect("set_electron_coord");
     let mut out = vec![0.0f64; ELECTRON_NUM * ELECTRON_NUM];
     ctx.ee_distance(&mut out).expect("ee_distance");
@@ -166,7 +224,7 @@ fn ee_distance_layout() {
 #[test]
 fn en_distance_layout() {
     let mut ctx = h2o();
-    ctx.set_electron_coord(1, &COORDS_A)
+    ctx.set_electron_coord(Layout::Aos, 1, &COORDS_A)
         .expect("set_electron_coord");
     let mut out = vec![0.0f64; ELECTRON_NUM * NUCLEUS_NUM];
     ctx.en_distance(&mut out).expect("en_distance");
@@ -200,7 +258,7 @@ fn en_distance_layout() {
 #[test]
 fn mo_vgl_view() {
     let mut ctx = h2o();
-    ctx.set_electron_coord(1, &COORDS_A)
+    ctx.set_electron_coord(Layout::Aos, 1, &COORDS_A)
         .expect("set_electron_coord");
     assert_eq!(ctx.mo_num().expect("mo_num"), MO_NUM);
     let mut out = vec![0.0f64; ELECTRON_NUM * 5 * MO_NUM];

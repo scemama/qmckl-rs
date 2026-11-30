@@ -5,7 +5,7 @@
 //! Run with: `cargo run --example h2o` (requires the `trexio`
 //! feature, on by default).
 
-use qmckl::{Context, EeDistance, MoVgl, NucleusCoord};
+use qmckl::{Context, EeDistance, Layout, MoVgl, NucleusCoord};
 
 /// 8 crafted electron coordinates in `[electron][3]` order, the same
 /// as the `COORDS_A` constant pinned by the tests.
@@ -32,7 +32,7 @@ fn main() -> Result<(), qmckl::Error> {
     ctx.nucleus_charge(&mut charge)?;
     println!("nuclear charges: {charge:?}");
     let mut coord = vec![0.0; 3 * n];
-    ctx.nucleus_coord(&mut coord)?;
+    ctx.nucleus_coord(Layout::Aos, &mut coord)?;
     let nc = NucleusCoord::new(&coord, n)?;
     for i in 0..nc.nucleus_num() {
         println!("nucleus {i}: {:?}", nc.coord(i));
@@ -44,7 +44,7 @@ fn main() -> Result<(), qmckl::Error> {
     // Laplacians of MO 0..3 at electron 0 (point 0).
     let e = ctx.electron_num()?;
     let m = ctx.mo_num()?;
-    ctx.set_electron_coord(1, &COORDS_A)?;
+    ctx.set_electron_coord(Layout::Aos, 1, &COORDS_A)?;
     let mut vgl = vec![0.0; e * 5 * m];
     ctx.mo_vgl(&mut vgl)?;
     let vgl = MoVgl::new(&vgl, e, m)?;

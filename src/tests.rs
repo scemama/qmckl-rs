@@ -2,9 +2,13 @@
 //! `crate::sys` directly; the public API is pinned by the integration
 //! test `tests/h2o.rs`.
 
+#[cfg(feature = "trexio")]
+use std::ffi::c_char;
 use std::ffi::CStr;
 
 use crate::error::Error;
+#[cfg(feature = "trexio")]
+use crate::layout::Layout;
 use crate::sys;
 use crate::Context;
 #[cfg(feature = "trexio")]
@@ -101,6 +105,37 @@ fn error_buffers_are_filled() {
     assert!(!cstr(&message).is_empty(), "error message was empty");
 }
 
+/// The structured error read (`code`/`op`/`detail`), the shape the
+/// `rustqmckl` facade uses: the ABI code is the discriminator, `op` names
+/// the entry point (or the crate, for a pre-FFI check), `detail` carries
+/// the text.
+#[test]
+fn error_accessors() {
+    // A QMCkl failure: the recorded code, the C function, a non-empty
+    // message.
+    let ctx = Context::new().expect("context creation failed");
+    let err = ctx.nucleus_charge(&mut [0.0; 3]).unwrap_err();
+    assert_eq!(err.code(), sys::QMCKL_NOT_PROVIDED, "{err}");
+    assert!(
+        err.op().starts_with("qmckl_"),
+        "op should name a QMCkl entry point, got {:?}",
+        err.op()
+    );
+    assert!(!err.detail().is_empty(), "detail was empty");
+
+    // The binding's own pre-FFI check: the code a C caller would have
+    // seen from the getter, and the crate itself as `op`.
+    let err = Error::Size {
+        what: "mo_vgl",
+        expected: 5,
+        actual: 0,
+    };
+    assert_eq!(err.code(), sys::QMCKL_INVALID_ARG_3);
+    assert_eq!(err.op(), "qmckl-rs");
+    assert_eq!(err.detail().to_string(), err.to_string());
+    assert!(err.detail().contains("expected 5"));
+}
+
 /// Wrong buffer sizes are rejected before the FFI call, with
 /// [`Error::Size`] naming the quantity (spec §7, §11.4).
 #[test]
@@ -130,7 +165,7 @@ fn size_errors() {
     #[cfg(feature = "trexio")]
     {
         let mut ctx = h2o();
-        ctx.set_electron_coord(1, &COORDS_A)
+        ctx.set_electron_coord(Layout::Aos, 1, &COORDS_A)
             .expect("set_electron_coord");
         match ctx.mo_vgl(&mut []).unwrap_err() {
             Error::Size {
@@ -200,10 +235,10 @@ fn electron_coord_round_trip() {
     let coords: Vec<f64> = (0..48u32)
         .map(|k| (k as f64 - 24.0) * 0.125 + (k % 7) as f64 * 1e-6)
         .collect();
-    ctx.set_electron_coord(2, &coords)
+    ctx.set_electron_coord(Layout::Aos, 2, &coords)
         .expect("set_electron_coord");
     let mut back = vec![0.0f64; coords.len()];
-    let rc = sys::get_electron_coord(ctx.handle(), b'N', &mut back);
+    let rc = sys::get_electron_coord(ctx.handle(), b'N' as c_char, &mut back);
     assert_eq!(rc, sys::QMCKL_SUCCESS, "get_electron_coord");
     assert_eq!(back, coords, "round trip must be bit-identical");
 }
@@ -221,18 +256,18 @@ fn mo_vgl_point_order() {
     let half = e * 5 * m;
 
     let both: Vec<f64> = COORDS_A.iter().chain(COORDS_B.iter()).copied().collect();
-    ctx.set_electron_coord(2, &both)
+    ctx.set_electron_coord(Layout::Aos, 2, &both)
         .expect("set_electron_coord (2 walkers)");
     let mut vgl2 = vec![0.0f64; 2 * half];
     ctx.mo_vgl(&mut vgl2).expect("mo_vgl (2 walkers)");
 
-    ctx.set_electron_coord(1, &COORDS_A)
+    ctx.set_electron_coord(Layout::Aos, 1, &COORDS_A)
         .expect("set_electron_coord A");
     let mut vgl_a = vec![0.0f64; half];
     ctx.mo_vgl(&mut vgl_a).expect("mo_vgl A");
     assert_eq!(vgl2[..half], vgl_a, "first half must equal walker 0 alone");
 
-    ctx.set_electron_coord(1, &COORDS_B)
+    ctx.set_electron_coord(Layout::Aos, 1, &COORDS_B)
         .expect("set_electron_coord B");
     let mut vgl_b = vec![0.0f64; half];
     ctx.mo_vgl(&mut vgl_b).expect("mo_vgl B");
@@ -248,7 +283,7 @@ fn mo_vgl_matches_mo_value() {
     let mut ctx = h2o();
     let e = ctx.electron_num().expect("electron_num");
     let m = ctx.mo_num().expect("mo_num");
-    ctx.set_electron_coord(1, &COORDS_A)
+    ctx.set_electron_coord(Layout::Aos, 1, &COORDS_A)
         .expect("set_electron_coord");
     let mut vgl = vec![0.0f64; e * 5 * m];
     ctx.mo_vgl(&mut vgl).expect("mo_vgl");
@@ -286,7 +321,7 @@ fn mo_vgl_derivatives() {
     // One mo_value evaluation at `coords`: 1 walker, 8 electrons, the
     // rest of the coordinates irrelevant and fixed (spec §11.8).
     let base = mo_value(&mut ctx, e, m, &COORDS_A);
-    ctx.set_electron_coord(1, &COORDS_A)
+    ctx.set_electron_coord(Layout::Aos, 1, &COORDS_A)
         .expect("set_electron_coord");
     let mut vgl = vec![0.0f64; e * 5 * m];
     ctx.mo_vgl(&mut vgl).expect("mo_vgl");
@@ -426,11 +461,11 @@ fn adjugate_lapack_path() {
 }
 
 /// Evaluate the MO values at the 8 electrons of one walker at
-/// `coords`: `set_electron_coord(1, coords)` +
+/// `coords`: `set_electron_coord(Layout::Aos, 1, coords)` +
 /// `qmckl_get_mo_basis_mo_value` (spec §11.8).
 #[cfg(feature = "trexio")]
 fn mo_value(ctx: &mut Context, e: usize, m: usize, coords: &[f64]) -> Vec<f64> {
-    ctx.set_electron_coord(1, coords)
+    ctx.set_electron_coord(Layout::Aos, 1, coords)
         .expect("set_electron_coord");
     let mut v = vec![0.0f64; e * m];
     let rc = sys::get_mo_basis_mo_value(ctx.handle(), &mut v);
