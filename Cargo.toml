@@ -1,0 +1,30 @@
+[package]
+name = "qmckl"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "BSD-3-Clause"
+description = "Safe Rust binding for the QMCkl library"
+repository = "https://github.com/scemama/qmckl-rs"
+readme = "README.md"
+keywords = ["quantum-chemistry", "quantum-monte-carlo", "qmckl", "ffi"]
+categories = ["science", "external-ffi-bindings"]
+links = "qmckl"
+
+[features]
+default = ["trexio"]
+trexio = []
+static = []
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+static_assertions = "1.1"
+
+[build-dependencies]
+pkg-config = "0.3"
+
+[[example]]
+name = "h2o"
+required-features = ["trexio"]

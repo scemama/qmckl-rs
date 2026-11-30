@@ -1,0 +1,94 @@
+# This workflow has not been executed yet; the TREXIO/QMCkl configure
+# flags are the first thing to check on the first run (spec §16).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  fmt:
+    # rustfmt only: no QMCkl needed.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+    steps:
+      - uses: actions/checkout@v4
+
+      # emacs is required: QMCkl tangles src/*.c from org/*.org with
+      # tools/tangle.sh (emacs batch); without it the build fails.
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc gfortran autotools-dev automake \
+            libtool pkg-config libhdf5-dev libopenblas-dev emacs-nox
+
+      - name: Cache QMCkl + TREXIO installs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/qmckl
+            ~/.local/trexio
+          key: qmckl-1.2.0-trexio-2.6.0-gcc12
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Build TREXIO 2.6.0
+        run: |
+          if [ -f "$HOME/.local/trexio/lib/pkgconfig/trexio.pc" ]; then
+            echo "TREXIO already built (cache hit)"
+            exit 0
+          fi
+          # Verify the exact --enable-hdf5 spelling on the first CI run;
+          # if the flag differs, fix the workflow, not the crate.
+          curl -fsSL -o trexio-2.6.0.tar.gz \
+            https://github.com/TREX-CoE/trexio/releases/download/v2.6.0/trexio-2.6.0.tar.gz
+          tar xzf trexio-2.6.0.tar.gz
+          cd trexio-2.6.0
+          ./configure --prefix="$HOME/.local/trexio" --enable-hdf5
+          make -j
+          make install
+
+      - name: Build QMCkl 1.2.0
+        run: |
+          if [ -f "$HOME/.local/qmckl/lib/pkgconfig/qmckl.pc" ]; then
+            echo "QMCkl already built (cache hit)"
+            exit 0
+          fi
+          git clone https://github.com/TREX-CoE/qmckl
+          cd qmckl
+          git checkout b0a1a822
+          # Temporary: QMCkl master still reports 1.1.0; the 1.2.0
+          # version bump is required by qmckl-rs (PLAN R-08). Drop this
+          # line when v1.2.0 is tagged.
+          sed -i 's/AC_INIT(\[qmckl\],\[1.1.0\]/AC_INIT([qmckl],[1.2.0]/' configure.ac
+          ./autogen.sh
+          PKG_CONFIG_PATH="$HOME/.local/trexio/lib/pkgconfig" \
+            ./configure --prefix="$HOME/.local/qmckl" --with-trexio --disable-doc
+          make -j
+          make install
+
+      - name: Gates
+        run: |
+          export QMCKL_DIR="$HOME/.local/qmckl"
+          export PKG_CONFIG_PATH="$QMCKL_DIR/lib/pkgconfig:$HOME/.local/trexio/lib/pkgconfig"
+          export LD_LIBRARY_PATH="$QMCKL_DIR/lib:$HOME/.local/trexio/lib"
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo test --no-default-features
+          cargo doc --no-deps
+          bash scripts/check-headers.sh
+          cargo run --example h2o
