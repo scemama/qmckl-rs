@@ -38,7 +38,7 @@ jobs:
           path: |
             ~/.local/qmckl
             ~/.local/trexio
-          key: qmckl-5889ab9-trexio-2.6.0-gcc12
+          key: qmckl-v1.2.0-trexio-2.6.0-gcc12
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -71,12 +71,10 @@ jobs:
           fi
           git clone https://github.com/TREX-CoE/qmckl
           cd qmckl
-          # The merge of TREX-CoE/qmckl#176 (version 1.2.0); no v1.2.0 tag
-          # exists yet, so the commit is pinned. The sed that used to bump
-          # AC_INIT here is gone: the commit reports 1.2.0 itself, which is
-          # what qmckl-rs requires (PLAN R-08). Re-pin to the tag when it is
-          # created.
-          git checkout 5889ab939fdaa524d25b06e77b5712316c756649
+          # The v1.2.0 release tag (annotated on the merge of
+          # TREX-CoE/qmckl#176). Its qmckl.pc reports 1.2.0, which is what
+          # qmckl-rs requires (PLAN R-08).
+          git checkout v1.2.0
           ./autogen.sh
           PKG_CONFIG_PATH="$HOME/.local/trexio/lib/pkgconfig" \
             ./configure --prefix="$HOME/.local/qmckl" --with-trexio --disable-doc
